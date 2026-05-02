@@ -6,10 +6,15 @@ import {
   Form,
   Button,
   Spinner,
+  InputGroup,
+  Stack,
+  Dropdown,
 } from 'react-bootstrap';
 import { DataGrid, type GridColDef } from '@mui/x-data-grid';
 import { message } from 'antd';
+import * as XLSX from 'xlsx';
 import 'antd/dist/reset.css';
+
 interface FormData {
   name: string;
   phone: string;
@@ -46,6 +51,10 @@ const App: React.FC = () => {
   const [submitLoading, setSubmitLoading] = useState<boolean>(false);
   const [leads, setLeads] = useState<Lead[]>([]);
   const [loadingLeads, setLoadingLeads] = useState<boolean>(false);
+  const [searchTerm, setSearchTerm] = useState<string>('');
+  const [filterRequirement, setFilterRequirement] = useState<string>('');
+  const [filterCity, setFilterCity] = useState<string>('');
+  const [importing, setImporting] = useState<boolean>(false);
 
   const fetchLeads = async () => {
     setLoadingLeads(true);
@@ -186,6 +195,107 @@ const App: React.FC = () => {
     }
   };
 
+
+  const filteredLeads = leads.filter((lead) => {
+    const matchesSearch = searchTerm === '' || 
+      lead.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      lead.email.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      lead.phone.includes(searchTerm) ||
+      lead.city.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      (lead.coupon && lead.coupon.toLowerCase().includes(searchTerm.toLowerCase()));
+    
+    const matchesRequirement = filterRequirement === '' || lead.requirementType === filterRequirement;
+    
+    const matchesCity = filterCity === '' || lead.city === filterCity;
+    
+    return matchesSearch && matchesRequirement && matchesCity;
+  });
+
+
+  const exportToExcel = () => {
+    if (filteredLeads.length === 0) {
+      message.warning('No data to export');
+      return;
+    }
+    const exportData = filteredLeads.map((lead) => ({
+      Name: lead.name,
+      Phone: lead.phone,
+      Email: lead.email,
+      City: lead.city,
+      'Requirement Type': lead.requirementType,
+      Budget: lead.budget,
+      Message: lead.message,
+      Coupon: lead.coupon,
+      Discount: lead.discount,
+      'Final Price': lead.finalPrice,
+      'Submitted On': new Date(lead.createdAt).toLocaleString(),
+    }));
+    const ws = XLSX.utils.json_to_sheet(exportData);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Leads');
+    XLSX.writeFile(wb, `leads_export_${new Date().toISOString().slice(0,19)}.xlsx`);
+    message.success('Export successful!');
+  };
+
+
+  const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setImporting(true);
+    const reader = new FileReader();
+    reader.onload = async (evt) => {
+      try {
+        const data = evt.target?.result;
+        const workbook = XLSX.read(data, { type: 'binary' });
+        const sheetName = workbook.SheetNames[0];
+        const worksheet = workbook.Sheets[sheetName];
+        const rows: any[] = XLSX.utils.sheet_to_json(worksheet);
+        
+        if (rows.length === 0) {
+          message.warning('Excel file is empty');
+          setImporting(false);
+          return;
+        }
+        
+        const mappedLeads = rows.map((row) => ({
+          name: row.Name || row.name || '',
+          phone: row.Phone || row.phone || '',
+          email: row.Email || row.email || '',
+          city: row.City || row.city || '',
+          requirementType: row['Requirement Type'] || row.requirementType || '',
+          budget: Number(row.Budget || row.budget || 0),
+          amount: Number(row.Budget || row.budget || 0),
+          message: row.Message || row.message || '',
+          couponCode: row.Coupon || row.coupon || '',
+          discount: Number(row.Discount || row.discount || 0),
+          finalPrice: Number(row['Final Price'] || row.finalPrice || 0),
+        }));
+        
+        const response = await fetch('http://localhost:5000/api/leads/import', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ leads: mappedLeads }),
+        });
+        
+        const result = await response.json();
+        if (response.ok) {
+          message.success(`Imported ${result.importedCount} leads successfully`);
+          fetchLeads(); 
+        } else {
+          message.error(result.message || 'Import failed');
+        }
+      } catch (error) {
+        console.error(error);
+        message.error('Failed to parse Excel file');
+      } finally {
+        setImporting(false);
+        e.target.value = ''; 
+      }
+    };
+    reader.readAsBinaryString(file);
+  };
+
   const columns: GridColDef[] = [
     { field: 'name', headerName: 'Name', width: 130, flex: 0.8 },
     { field: 'phone', headerName: 'Phone', width: 140, flex: 0.7 },
@@ -210,11 +320,11 @@ const App: React.FC = () => {
     <Container fluid className="py-4 px-3 px-md-4">
       <Row className="justify-content-center">
         <Col xs={12} lg={10}>
-          <h2 className="mb-4 text-primary">Lead Management Dashboard</h2>
+          <h2 className="mb-4 text-primary">Lead Management Form</h2>
 
+          {/* Lead Form Section (unchanged) */}
           <div className="bg-light p-4 rounded shadow-sm mb-5">
             <h4 className="mb-3">New Lead Form</h4>
-
             <Form>
               <Row>
                 <Col md={6}>
@@ -368,11 +478,62 @@ const App: React.FC = () => {
             </Form>
           </div>
 
+          {/* Leads List Section with Search, Filter, Export, Import */}
           <div className="mt-4">
-            <h4 className="mb-3">Submitted Leads</h4>
-            <div style={{ height: 500, width: '100%' }}>
+            <Stack direction="horizontal" gap={3} className="mb-3 flex-wrap">
+              <h4 className="mb-0">Submitted Leads</h4>
+              <div className="ms-auto">
+                <InputGroup>
+                  <Form.Control
+                    type="text"
+                    placeholder="Search by name, email, phone, city, coupon..."
+                    value={searchTerm}
+                    onChange={(e) => setSearchTerm(e.target.value)}
+                    style={{ width: '250px' }}
+                  />
+                </InputGroup>
+              </div>
+              <Form.Select
+                value={filterRequirement}
+                onChange={(e) => setFilterRequirement(e.target.value)}
+                style={{ width: '160px' }}
+              >
+                <option value="">All Requirements</option>
+                <option>Service</option>
+                <option>Product</option>
+                <option>Consultation</option>
+              </Form.Select>
+              <Form.Select
+                value={filterCity}
+                onChange={(e) => setFilterCity(e.target.value)}
+                style={{ width: '140px' }}
+              >
+                <option value="">All Cities</option>
+                <option>Chennai</option>
+                <option>Bangalore</option>
+                <option>Mumbai</option>
+                <option>Delhi</option>
+                <option>Hyderabad</option>
+              </Form.Select>
+              <Button variant="success" onClick={exportToExcel}>
+                📎 Export Excel
+              </Button>
+              <Button variant="warning" as="label" htmlFor="import-excel" disabled={importing}>
+                📂 Import Excel
+                <input
+                  type="file"
+                  id="import-excel"
+                  accept=".xlsx, .xls"
+                  onChange={handleImport}
+                  style={{ display: 'none' }}
+                />
+                {importing && <Spinner animation="border" size="sm" className="ms-2" />}
+              </Button>
+            </Stack>
+
+            <div >
               <DataGrid
-                rows={leads}
+                rows={filteredLeads}
                 columns={columns}
                 loading={loadingLeads}
                 initialState={{
@@ -387,6 +548,7 @@ const App: React.FC = () => {
                     color: 'primary.main',
                   },
                 }}
+                hideFooter
               />
             </div>
           </div>

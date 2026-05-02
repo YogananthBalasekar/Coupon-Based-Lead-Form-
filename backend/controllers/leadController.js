@@ -143,3 +143,41 @@ export const getLeads = async (req, res) => {
     });
   }
 };
+export const importLeads = async (req, res) => {
+  try {
+    const { leads } = req.body;
+    if (!leads || !Array.isArray(leads) || leads.length === 0) {
+      return res.status(400).json({ success: false, message: 'No leads to import' });
+    }
+
+    let importedCount = 0;
+    for (const lead of leads) {
+      if (!lead.name || !lead.phone || !lead.email || !lead.city || !lead.requirementType) {
+        continue; 
+      }
+      const existing = await Lead.findOne({
+        $or: [{ email: lead.email }, { phone: lead.phone }],
+      });
+      if (existing) continue; 
+      await Lead.create({
+        name: lead.name,
+        phone: lead.phone,
+        email: lead.email,
+        city: lead.city,
+        requirementType: lead.requirementType,
+        amount: lead.amount || lead.budget || 0,
+        budget: lead.budget || lead.amount || 0,
+        message: lead.message || '',
+        couponCode: lead.couponCode || '',
+        discount: lead.discount || 0,
+        finalPrice: lead.finalPrice || (lead.amount || 0),
+      });
+      importedCount++;
+    }
+
+    res.json({ success: true, importedCount, message: `Imported ${importedCount} leads` });
+  } catch (error) {
+    console.error('Import error:', error);
+    res.status(500).json({ success: false, message: 'Import failed' });
+  }
+};
